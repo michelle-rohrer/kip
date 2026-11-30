@@ -92,12 +92,17 @@ class WellnessSuggestion(BaseModel):
 
 
 class TrainingSuggestion(BaseModel):
+    """One session a device recorded, offered for the player to confirm."""
+
     duration_min: int | None = None
     # Only present when the device measured strain.
     intensity: int | None = None
     # Only present when the sport is one the app recognises.
     session_type: str | None = None
     sport: str | None = None
+    # Lets the app tell two sessions on the same day apart. Absent for days
+    # synced before sessions were kept separately.
+    started_at: datetime | None = None
 
 
 class CycleSuggestion(BaseModel):
@@ -113,5 +118,7 @@ class SuggestionResponse(BaseModel):
     date: date
     sources: list[str] = []
     wellness: WellnessSuggestion | None = None
-    training: TrainingSuggestion | None = None
+    # A list, because a day can hold several sessions. It was a single object
+    # built from the day's total, which made a second session invisible.
+    training: list[TrainingSuggestion] = []
     cycle: CycleSuggestion | None = None

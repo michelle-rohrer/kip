@@ -108,6 +108,11 @@ class User(Base):
     wearable_days: Mapped[list["WearableDaily"]] = relationship(
         back_populates="player", cascade="all, delete-orphan"
     )
+    # Cascades with the rest: "delete my account" has to take the device data
+    # with it, and these rows describe her training as much as the others do.
+    wearable_workouts: Mapped[list["WearableWorkout"]] = relationship(
+        back_populates="player", cascade="all, delete-orphan"
+    )
     given_privacy_consents: Mapped[list["PrivacyConsent"]] = relationship(
         back_populates="player",
         cascade="all, delete-orphan",
@@ -322,6 +327,51 @@ class WearableConnection(Base):
     )
 
     player: Mapped[User] = relationship(back_populates="wearable_connections")
+
+
+class WearableWorkout(Base):
+    """One session a device recorded, stored on its own.
+
+    ``WearableDaily.workout_minutes`` answers "how much did she move that
+    day". It cannot answer "which sessions were those", because it is a sum:
+    a 90 minute team training plus a 40 minute gym slot arrived as a single
+    130 minute session labelled volleyball, and the player could neither log
+    them separately nor see that a second one existed.
+
+    ``external_id`` is the provider's own id. It is what makes a re-sync
+    update a session rather than add it a second time; without one (a
+    provider that does not supply ids) the start time stands in for it.
+    """
+
+    __tablename__ = "wearable_workouts"
+    __table_args__ = (
+        UniqueConstraint(
+            "player_id",
+            "provider",
+            "external_id",
+            name="uq_wearable_workouts_player_provider_external",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    player_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    provider: Mapped[WearableProvider] = mapped_column(
+        Enum(WearableProvider, name="wearable_provider", values_callable=enum_values),
+        nullable=False,
+    )
+    external_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    minutes: Mapped[float | None] = mapped_column(Float, nullable=True)
+    sport: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    strain: Mapped[float | None] = mapped_column(Float, nullable=True)
+    raw: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    synced_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+    player: Mapped[User] = relationship(back_populates="wearable_workouts")
 
 
 class WearableDaily(Base):

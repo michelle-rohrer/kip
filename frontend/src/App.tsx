@@ -936,8 +936,8 @@ function App() {
     pushToast(t.suggestionApplied, "success");
   }
 
-  function handleApplyTrainingSuggestion() {
-    const values = suggestion?.training;
+  function handleApplyTrainingSuggestion(index: number) {
+    const values = suggestion?.training?.[index];
     if (!values) return;
     setTrainingForm((prev) => ({
       ...prev,
@@ -1130,7 +1130,7 @@ function App() {
             isLoading={isLoading}
             entries={training}
             suggestion={suggestion}
-            onApplySuggestion={handleApplyTrainingSuggestion}
+            onApplySuggestion={(index) => handleApplyTrainingSuggestion(index)}
             onDelete={(entryId) => void handleDeleteTraining(entryId)}
           />
         )}

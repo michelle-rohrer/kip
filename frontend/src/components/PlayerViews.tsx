@@ -8,6 +8,7 @@ import {
   Prediction,
   PrivacyConsent,
   TrainingEntry,
+  TrainingSuggestion,
   DeviceSuggestions,
   User,
   WearableDaily,
@@ -216,6 +217,79 @@ function SuggestionBanner({ t, parts, onApply }: { t: T; parts: string[]; onAppl
       <Button type="button" variant="secondary" icon={<IconCheck size={16} />} onClick={onApply}>
         {t.applySuggestion}
       </Button>
+    </div>
+  );
+}
+
+/**
+ * The sessions a device recorded for this day, each with its own button.
+ *
+ * One banner per day was enough while the sync added a day's sessions
+ * together. It no longer does: a team training and a gym slot are two rows,
+ * and she fills in the one she is logging right now.
+ */
+function TrainingSuggestions({
+  t,
+  locale,
+  sessions,
+  onApply,
+}: {
+  t: T;
+  locale: string;
+  sessions: TrainingSuggestion[];
+  onApply: (index: number) => void;
+}) {
+  if (sessions.length === 0) return null;
+
+  const describe = (session: TrainingSuggestion) =>
+    [
+      session.duration_min === null ? null : `${session.duration_min} ${t.minutesShort}`,
+      session.sport,
+      session.intensity === null ? null : `${t.intensityLabel} ${session.intensity}/10`,
+    ]
+      .filter((part): part is string => Boolean(part))
+      .join(" · ");
+
+  const clockTime = (iso?: string | null) => {
+    if (!iso) return null;
+    const parsed = new Date(iso);
+    return Number.isNaN(parsed.getTime())
+      ? null
+      : parsed.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  };
+
+  return (
+    <div className="mb-5 rounded-xl border border-ok/40 bg-ok-soft/60 p-4">
+      <p className="flex items-center gap-2 text-sm font-bold text-ink">
+        <IconWatch size={16} className="text-ok" />
+        {sessions.length === 1
+          ? t.suggestionTitle
+          : t.suggestionTitleMany.replace("{count}", String(sessions.length))}
+      </p>
+      <ul className="mt-2 space-y-2">
+        {sessions.map((session, index) => {
+          const at = clockTime(session.started_at);
+          return (
+            <li
+              key={`${session.started_at ?? "day"}-${index}`}
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="min-w-0 text-xs leading-snug text-muted">
+                {at && <span className="font-bold text-ink">{at} · </span>}
+                {describe(session)}
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                icon={<IconCheck size={16} />}
+                onClick={() => onApply(index)}
+              >
+                {t.applySuggestion}
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -1103,24 +1177,21 @@ export function TrainingView({
   isLoading: boolean;
   entries: TrainingEntry[];
   suggestion: DeviceSuggestions | null;
-  onApplySuggestion: () => void;
+  onApplySuggestion: (index: number) => void;
   onDelete?: (entryId: number) => void;
 }) {
   const durations = [45, 60, 75, 90, 120];
-  const tr = suggestion?.training ?? null;
-  const suggestionParts = !tr
-    ? []
-    : [
-        tr.duration_min === null ? null : `${tr.duration_min} ${t.minutesShort}`,
-        tr.sport,
-        tr.intensity === null ? null : `${t.intensityLabel} ${tr.intensity}/10`,
-      ].filter((part): part is string => Boolean(part));
 
   return (
     <>
       <Card className="animate-fadeUp">
         <CardHeader title={t.trainingEntry} icon={<IconDumbbell size={20} />} tone="iris" />
-        <SuggestionBanner t={t} parts={suggestionParts} onApply={onApplySuggestion} />
+        <TrainingSuggestions
+          t={t}
+          locale={locale}
+          sessions={suggestion?.training ?? []}
+          onApply={onApplySuggestion}
+        />
         <form className="space-y-6" onSubmit={onSubmit}>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={t.date}>

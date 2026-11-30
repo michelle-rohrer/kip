@@ -15,7 +15,13 @@ from jose import JWTError, jwt
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import User, WearableConnection, WearableDaily, WearableProvider
+from app.models import (
+    User,
+    WearableConnection,
+    WearableDaily,
+    WearableProvider,
+    WearableWorkout,
+)
 from app.services.crypto import decrypt_secret, encrypt_secret, hash_ingest_token
 from app.services.wearables import apple_health, oura, whoop
 from app.services.wearables.base import (
@@ -23,6 +29,7 @@ from app.services.wearables.base import (
     TokenBundle,
     WearableAuthError,
     WearableError,
+    WorkoutSession,
     session_type_for,
 )
 from app.services.wearables.cycle import estimate as cycle_estimate
@@ -304,6 +311,58 @@ def _ensure_fresh_access_token(db: Session, connection: WearableConnection) -> s
     return bundle.access_token
 
 
+def store_workouts(
+    db: Session,
+    *,
+    player_id: int,
+    provider: WearableProvider,
+    sessions: list[WorkoutSession],
+) -> int:
+    """Upsert one row per session, keyed on the provider's own id.
+
+    A provider that gives no id falls back to the session's start time, which
+    is unique enough for one person: she cannot begin two sessions in the same
+    second. Without that key a re-sync would add every session again, and the
+    training suggestions would multiply with each refresh.
+    """
+    written = 0
+    for item in sessions:
+        key = item.external_id or (item.started_at.isoformat() if item.started_at else None)
+        if key is None or not item.minutes:
+            continue
+        key = key[:128]
+
+        row = db.execute(
+            select(WearableWorkout).where(
+                WearableWorkout.player_id == player_id,
+                WearableWorkout.provider == provider,
+                WearableWorkout.external_id == key,
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            row = WearableWorkout(
+                player_id=player_id, provider=provider, external_id=key, date=item.day
+            )
+            db.add(row)
+
+        row.date = item.day
+        row.started_at = item.started_at
+        row.ended_at = item.ended_at
+        row.minutes = item.minutes
+        if item.sport is not None:
+            row.sport = item.sport
+        if item.strain is not None:
+            row.strain = item.strain
+        if item.raw:
+            row.raw = {**(row.raw or {}), **item.raw}
+        row.synced_at = _now()
+        written += 1
+
+    if written:
+        db.commit()
+    return written
+
+
 def store_days(
     db: Session,
     *,
@@ -387,6 +446,7 @@ def sync_connection(
         access_token = _ensure_fresh_access_token(db, connection)
         if connection.provider is WearableProvider.WHOOP:
             fetched = whoop.fetch_daily(access_token=access_token, start=start, end=end)
+            sessions = whoop.fetch_workouts(access_token=access_token, start=start, end=end)
         else:
             fetched = oura.fetch_daily(
                 access_token=access_token,
@@ -394,6 +454,9 @@ def sync_connection(
                 end=end,
                 with_cycle=connection.sync_cycle,
                 skipped=skipped,
+            )
+            sessions = oura.fetch_workouts(
+                access_token=access_token, start=start, end=end, skipped=skipped
             )
     except WearableError as exc:
         connection.last_sync_status = "failed"
@@ -408,6 +471,12 @@ def sync_connection(
         provider=connection.provider,
         days=fetched,
         allow_cycle=connection.sync_cycle,
+    )
+    store_workouts(
+        db,
+        player_id=connection.player_id,
+        provider=connection.provider,
+        sessions=sessions,
     )
     now = _now()
     connection.last_sync_at = now
@@ -555,25 +624,63 @@ def _wellness_from(rows: list[WearableDaily]) -> dict[str, Any] | None:
     return out or None
 
 
-def _training_from(rows: list[WearableDaily]) -> dict[str, Any] | None:
-    """A training entry the player can confirm, never one that is saved for her.
+MIN_SUGGESTED_MINUTES = 10
 
-    Intensity only comes along when the device measured strain. Session type
-    only when the sport is one we recognise - a bike ride must not arrive
-    pre-labelled as a volleyball session.
+
+def _training_from(
+    db: Session, *, player_id: int, day: date, rows: list[WearableDaily]
+) -> list[dict[str, Any]]:
+    """The sessions the player can confirm, one entry each.
+
+    This used to return a single suggestion built from the day's total, so a
+    team training plus a gym slot arrived as one long session under whichever
+    sport lasted longer - and the second one could not be logged at all.
+
+    Intensity only comes along when the device measured strain for that
+    session. Session type only when the sport is one we recognise: a bike ride
+    must not arrive pre-labelled as a volleyball session.
     """
+    sessions = (
+        db.execute(
+            select(WearableWorkout)
+            .where(WearableWorkout.player_id == player_id, WearableWorkout.date == day)
+            .order_by(WearableWorkout.started_at.asc(), WearableWorkout.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+
+    out = [
+        {
+            "duration_min": int(round(session.minutes)),
+            "intensity": intensity_from_strain(session.strain),
+            "session_type": session_type_for(session.sport),
+            "sport": session.sport,
+            "started_at": session.started_at,
+        }
+        for session in sessions
+        if session.minutes and session.minutes >= MIN_SUGGESTED_MINUTES
+    ]
+    if out:
+        return out
+
+    # Days synced before sessions were stored separately still only have the
+    # day total. Better one rough suggestion than none while that data ages out.
     minutes = next((r.workout_minutes for r in rows if r.workout_minutes), None)
-    if not minutes or minutes < 10:
-        return None
+    if not minutes or minutes < MIN_SUGGESTED_MINUTES:
+        return []
 
     sport = next((r.workout_sport for r in rows if r.workout_sport), None)
     strain = next((r.strain for r in rows if r.strain is not None), None)
-    return {
-        "duration_min": int(round(minutes)),
-        "intensity": intensity_from_strain(strain),
-        "session_type": session_type_for(sport),
-        "sport": sport,
-    }
+    return [
+        {
+            "duration_min": int(round(minutes)),
+            "intensity": intensity_from_strain(strain),
+            "session_type": session_type_for(sport),
+            "sport": sport,
+            "started_at": None,
+        }
+    ]
 
 
 def _cycle_from(
@@ -628,7 +735,7 @@ def suggestions(db: Session, *, player_id: int, day: date) -> dict[str, Any] | N
     )
 
     wellness = _wellness_from(rows)
-    training = _training_from(rows)
+    training = _training_from(db, player_id=player_id, day=day, rows=rows)
     cycle = _cycle_from(db, player_id=player_id, day=day, rows=rows)
     if not (wellness or training or cycle):
         return None

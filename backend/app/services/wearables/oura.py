@@ -27,11 +27,13 @@ from app.services.wearables.base import (
     TokenBundle,
     WearableAuthError,
     WearableError,
+    WorkoutSession,
     as_float,
     as_int,
     clamp_score,
     merge_days,
     normalise_flow,
+    workout_days,
 )
 
 PROVIDER = "oura"
@@ -338,11 +340,13 @@ def _activity_days(documents: list[dict[str, Any]]) -> list[DailyMetrics]:
     return out
 
 
-def _workout_days(documents: list[dict[str, Any]]) -> list[DailyMetrics]:
-    """Day totals plus the longest session's activity, for the training prefill."""
-    minutes_by_day: dict[date, float] = {}
-    longest: dict[date, tuple[float, str]] = {}
+def _workout_sessions(documents: list[dict[str, Any]]) -> list[WorkoutSession]:
+    """One entry per session Oura recorded, kept apart.
 
+    Same change as on the Whoop side: these were added together into one
+    number per day, which hid a second session completely.
+    """
+    sessions: list[WorkoutSession] = []
     for document in documents:
         day = _parse_day(document.get("day"))
         start_text = document.get("start_datetime")
@@ -357,21 +361,35 @@ def _workout_days(documents: list[dict[str, Any]]) -> list[DailyMetrics]:
         minutes = (ended - started).total_seconds() / 60.0
         if minutes <= 0:
             continue
-        minutes_by_day[day] = minutes_by_day.get(day, 0.0) + minutes
 
         activity = document.get("activity") or document.get("label")
-        if isinstance(activity, str) and activity.strip():
-            if day not in longest or minutes > longest[day][0]:
-                longest[day] = (minutes, activity.strip()[:64])
-
-    return [
-        DailyMetrics(
-            day=day,
-            workout_minutes=round(minutes, 1),
-            workout_sport=longest.get(day, (0.0, None))[1],
+        activity = activity.strip()[:64] if isinstance(activity, str) and activity.strip() else None
+        external_id = document.get("id")
+        sessions.append(
+            WorkoutSession(
+                day=day,
+                external_id=str(external_id) if external_id is not None else None,
+                started_at=started,
+                ended_at=ended,
+                minutes=round(minutes, 1),
+                sport=activity,
+            )
         )
-        for day, minutes in minutes_by_day.items()
-    ]
+    return sessions
+
+
+def fetch_workouts(
+    *, access_token: str, start: date, end: date, skipped: list[str] | None = None
+) -> list[WorkoutSession]:
+    return _workout_sessions(
+        _get_documents(
+            collection="workout",
+            access_token=access_token,
+            start=start,
+            end=end,
+            skipped=skipped,
+        )
+    )
 
 
 def _cycle_days(documents: list[dict[str, Any]]) -> list[DailyMetrics]:
@@ -418,7 +436,9 @@ def fetch_daily(
         _daily_sleep_days(collect("daily_sleep")),
         _readiness_days(collect("daily_readiness")),
         _activity_days(collect("daily_activity")),
-        _workout_days(collect("workout")),
+        # Derived from the same sessions the app stores one by one, so the
+        # day total and the session list cannot drift apart.
+        workout_days(_workout_sessions(collect("workout"))),
     ]
     if with_cycle:
         # Cycle Insights is not part of every Oura account; a 404 comes back as

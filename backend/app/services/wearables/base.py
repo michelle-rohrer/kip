@@ -13,6 +13,29 @@ from typing import Any
 
 
 @dataclass
+class WorkoutSession:
+    """One session a device recorded, kept apart from the others.
+
+    The day summary adds a day's sessions together, which is right for "how
+    much did she move today" and wrong for everything else: a 90 minute team
+    training plus a 40 minute gym slot arrived as one 130 minute session
+    labelled volleyball, and the player had no way to log them separately.
+
+    ``external_id`` is the provider's own id for the session. It is what keeps
+    a re-sync from writing the same workout twice.
+    """
+
+    day: date
+    external_id: str | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    minutes: float | None = None
+    sport: str | None = None
+    strain: float | None = None
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
 class DailyMetrics:
     """One day of device data, already normalised to the app's units."""
 
@@ -60,6 +83,35 @@ class DailyMetrics:
                 setattr(self, name, getattr(other, name))
         for key, value in other.raw.items():
             self.raw.setdefault(key, value)
+
+
+def workout_days(sessions: list[WorkoutSession]) -> list[DailyMetrics]:
+    """Collapse sessions into the per-day totals the day summary still wants.
+
+    Derived from the sessions rather than fetched again, so the total and the
+    list can never disagree about what happened that day. The sport is the
+    longest session's - a label for the day, not a claim about every minute.
+    """
+    minutes_by_day: dict[date, float] = {}
+    longest: dict[date, tuple[float, str]] = {}
+
+    for session in sessions:
+        if session.minutes is None or session.minutes <= 0:
+            continue
+        minutes_by_day[session.day] = minutes_by_day.get(session.day, 0.0) + session.minutes
+        if session.sport and (
+            session.day not in longest or session.minutes > longest[session.day][0]
+        ):
+            longest[session.day] = (session.minutes, session.sport)
+
+    return [
+        DailyMetrics(
+            day=day,
+            workout_minutes=round(minutes, 1),
+            workout_sport=longest.get(day, (0.0, None))[1],
+        )
+        for day, minutes in minutes_by_day.items()
+    ]
 
 
 @dataclass(frozen=True)

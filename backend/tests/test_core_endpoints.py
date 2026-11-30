@@ -447,9 +447,7 @@ def test_predictions_team_for_coach(api_client: TestClient, team_and_users: dict
     assert len(res.json()) >= 1
 
 
-def test_wellness_accepts_zero_on_every_scale(
-    api_client: TestClient, team_and_users: dict
-) -> None:
+def test_wellness_accepts_zero_on_every_scale(api_client: TestClient, team_and_users: dict) -> None:
     """The sliders have always gone down to 0; the schema stopped at 1.
 
     A player with no soreness at all could set the slider where she meant it

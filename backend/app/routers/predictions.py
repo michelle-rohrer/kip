@@ -4,13 +4,38 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.dependencies import get_current_user, require_role
-from app.ml.predict import predict_current_risk, upsert_daily_prediction
+from app.ml.predict import (
+    GREEN_BELOW,
+    RED_FROM,
+    explain_heuristic,
+    predict_current_risk,
+    upsert_daily_prediction,
+)
 from app.ml.train import load_training_status
-from app.models import InjuryEntry, TrainingEntry, User, UserRole
-from app.schemas.predictions import ModelTrainingStatusResponse, RiskPredictionResponse
+from app.models import InjuryEntry, RiskPrediction, TrainingEntry, User, UserRole
+from app.schemas.predictions import (
+    ModelTrainingStatusResponse,
+    RiskDriver,
+    RiskPredictionResponse,
+)
 from app.services.privacy import assert_coach_can_view_training, get_player_or_404
 
 router = APIRouter(prefix="/api/predictions", tags=["predictions"])
+
+HEURISTIC_VERSION = "heuristic-v1"
+
+
+def _with_explanation(prediction: RiskPrediction) -> RiskPredictionResponse:
+    """Attach the thresholds, and the breakdown where one honestly exists."""
+    response = RiskPredictionResponse.model_validate(prediction, from_attributes=True)
+    drivers = (
+        [RiskDriver(**part) for part in explain_heuristic(prediction.features_used or {})]
+        if prediction.model_version == HEURISTIC_VERSION
+        else []
+    )
+    return response.model_copy(
+        update={"drivers": drivers, "green_below": GREEN_BELOW, "red_from": RED_FROM}
+    )
 
 
 @router.get("/team", response_model=list[RiskPredictionResponse])
@@ -48,7 +73,7 @@ def get_team_predictions(
             .first()
         )
         out.append(
-            RiskPredictionResponse.model_validate(prediction, from_attributes=True).model_copy(
+            _with_explanation(prediction).model_copy(
                 update={
                     "player_name": p.name,
                     "player_position": p.player_position,
@@ -111,4 +136,5 @@ def get_player_prediction(
     result = predict_current_risk(
         db, player_id=player_id, player_position=player.player_position if player else None
     )
-    return upsert_daily_prediction(db, player_id=player_id, result=result)
+    prediction = upsert_daily_prediction(db, player_id=player_id, result=result)
+    return _with_explanation(prediction)

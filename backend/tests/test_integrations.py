@@ -34,6 +34,18 @@ from app.services.wearables.base import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _stub_workout_fetches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sessions are fetched in a second call; keep that off the network.
+
+    A sync asks for the day summaries and, separately, for the individual
+    sessions. Tests that stub only the first one would otherwise let the
+    second reach the real provider. Tests about sessions override this.
+    """
+    monkeypatch.setattr(whoop, "fetch_workouts", lambda **kwargs: [])
+    monkeypatch.setattr(oura, "fetch_workouts", lambda **kwargs: [])
+
+
 @pytest.fixture()
 def api_client(db_session: Session) -> Generator[TestClient, None, None]:
     app = FastAPI()
@@ -1146,11 +1158,14 @@ def test_a_workout_becomes_a_training_suggestion(
     )
     assert res.status_code == 200, res.text
     training = res.json()["training"]
-    assert training["duration_min"] == 90
-    assert training["sport"] == "Volleyball"
-    assert training["session_type"] == "team"
+    # A list now: a day can hold several sessions, and the day total used to
+    # hide every one after the first.
+    assert len(training) == 1
+    assert training[0]["duration_min"] == 90
+    assert training[0]["sport"] == "Volleyball"
+    assert training[0]["session_type"] == "team"
     # Nothing measured the effort, so the app must not invent an intensity.
-    assert training["intensity"] is None
+    assert training[0]["intensity"] is None
 
 
 def test_an_unknown_sport_does_not_pretend_to_be_a_volleyball_session(
@@ -1167,8 +1182,8 @@ def test_an_unknown_sport_does_not_pretend_to_be_a_volleyball_session(
         headers=player["headers"],
         params={"date": today.isoformat()},
     ).json()["training"]
-    assert training["sport"] == "Cycling"
-    assert training["session_type"] is None
+    assert training[0]["sport"] == "Cycling"
+    assert training[0]["session_type"] is None
 
 
 def test_a_short_walk_is_not_a_training_suggestion(
@@ -1619,3 +1634,171 @@ def test_everything_is_offered_when_nothing_is_configured(
     monkeypatch.delenv("ENABLED_WEARABLES", raising=False)
     rows = api_client.get("/api/integrations/", headers=player["headers"]).json()
     assert {r["provider"] for r in rows} == {"whoop", "oura", "apple_health"}
+
+
+# ------------------------------- two sessions on one day stay two sessions
+
+
+def test_two_sessions_on_one_day_stay_apart(
+    api_client: TestClient, player: dict[str, Any], db_session: Session, monkeypatch
+) -> None:
+    """The reason this table exists.
+
+    A 90 minute team training and a 40 minute gym slot used to arrive as one
+    130 minute session labelled volleyball, and the second could not be logged
+    at all.
+    """
+    from app.models import WearableWorkout
+    from app.services.wearables.base import WorkoutSession
+    from app.services.wearables.service import store_workouts
+
+    today = date.today()
+    written = store_workouts(
+        db_session,
+        player_id=player["id"],
+        provider=WearableProvider.WHOOP,
+        sessions=[
+            WorkoutSession(
+                day=today,
+                external_id="w-1",
+                started_at=datetime(2026, 11, 30, 18, 0, tzinfo=timezone.utc),
+                ended_at=datetime(2026, 11, 30, 19, 30, tzinfo=timezone.utc),
+                minutes=90.0,
+                sport="volleyball",
+                strain=14.0,
+            ),
+            WorkoutSession(
+                day=today,
+                external_id="w-2",
+                started_at=datetime(2026, 11, 30, 20, 0, tzinfo=timezone.utc),
+                ended_at=datetime(2026, 11, 30, 20, 40, tzinfo=timezone.utc),
+                minutes=40.0,
+                sport="weightlifting",
+                strain=8.0,
+            ),
+        ],
+    )
+    assert written == 2
+    assert db_session.query(WearableWorkout).count() == 2
+
+    suggestions = api_client.get(
+        "/api/integrations/suggestion",
+        headers=player["headers"],
+        params={"date": today.isoformat()},
+    ).json()["training"]
+
+    assert len(suggestions) == 2, "the second session must not disappear into a total"
+    # Ordered by start time, so the list reads like her evening did.
+    assert suggestions[0]["duration_min"] == 90
+    assert suggestions[0]["session_type"] == "team"
+    assert suggestions[1]["duration_min"] == 40
+    assert suggestions[1]["session_type"] == "strength"
+    assert sum(s["duration_min"] for s in suggestions) == 130
+
+
+def test_resyncing_the_same_session_updates_it_instead_of_adding_it(
+    api_client: TestClient, player: dict[str, Any], db_session: Session
+) -> None:
+    """Without the provider's id every refresh would multiply the suggestions."""
+    from app.models import WearableWorkout
+    from app.services.wearables.base import WorkoutSession
+    from app.services.wearables.service import store_workouts
+
+    today = date.today()
+
+    def push(minutes: float) -> None:
+        store_workouts(
+            db_session,
+            player_id=player["id"],
+            provider=WearableProvider.WHOOP,
+            sessions=[
+                WorkoutSession(
+                    day=today,
+                    external_id="w-1",
+                    started_at=datetime(2026, 11, 30, 18, 0, tzinfo=timezone.utc),
+                    minutes=minutes,
+                    sport="volleyball",
+                )
+            ],
+        )
+
+    push(90.0)
+    push(95.0)
+
+    rows = db_session.query(WearableWorkout).all()
+    assert len(rows) == 1
+    assert rows[0].minutes == 95.0
+
+
+def test_a_session_without_a_provider_id_falls_back_to_its_start_time(
+    player: dict[str, Any], db_session: Session
+) -> None:
+    from app.models import WearableWorkout
+    from app.services.wearables.base import WorkoutSession
+    from app.services.wearables.service import store_workouts
+
+    today = date.today()
+    session = WorkoutSession(
+        day=today,
+        external_id=None,
+        started_at=datetime(2026, 11, 30, 18, 0, tzinfo=timezone.utc),
+        minutes=60.0,
+        sport="volleyball",
+    )
+    store_workouts(
+        db_session, player_id=player["id"], provider=WearableProvider.OURA, sessions=[session]
+    )
+    store_workouts(
+        db_session, player_id=player["id"], provider=WearableProvider.OURA, sessions=[session]
+    )
+
+    rows = db_session.query(WearableWorkout).all()
+    assert len(rows) == 1
+    assert rows[0].external_id == "2026-11-30T18:00:00+00:00"
+
+
+def test_the_day_total_is_derived_from_the_sessions() -> None:
+    """Derived rather than fetched again, so the two cannot disagree."""
+    from app.services.wearables.base import WorkoutSession, workout_days
+
+    day = date(2026, 11, 30)
+    days = workout_days(
+        [
+            WorkoutSession(day=day, minutes=90.0, sport="volleyball"),
+            WorkoutSession(day=day, minutes=40.0, sport="weightlifting"),
+        ]
+    )
+    assert len(days) == 1
+    assert days[0].workout_minutes == 130.0
+    # The day's label is the longest session's sport, not a claim about every
+    # minute of it.
+    assert days[0].workout_sport == "volleyball"
+
+
+def test_whoop_keeps_each_workout_in_the_payload() -> None:
+    from app.services.wearables.whoop import _workout_sessions
+
+    sessions = _workout_sessions(
+        [
+            {
+                "id": "abc",
+                "start": "2026-11-30T18:00:00.000Z",
+                "end": "2026-11-30T19:30:00.000Z",
+                "timezone_offset": "+01:00",
+                "sport_name": "volleyball",
+                "score": {"strain": 14.2},
+            },
+            {
+                "id": "def",
+                "start": "2026-11-30T20:00:00.000Z",
+                "end": "2026-11-30T20:40:00.000Z",
+                "timezone_offset": "+01:00",
+                "sport_name": "weightlifting",
+                "score": {"strain": 8.1},
+            },
+        ]
+    )
+    assert [s.minutes for s in sessions] == [90.0, 40.0]
+    assert [s.sport for s in sessions] == ["volleyball", "weightlifting"]
+    assert [s.external_id for s in sessions] == ["abc", "def"]
+    assert sessions[0].strain == 14.2

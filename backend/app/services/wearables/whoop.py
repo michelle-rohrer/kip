@@ -23,10 +23,12 @@ from app.services.wearables.base import (
     TokenBundle,
     WearableAuthError,
     WearableError,
+    WorkoutSession,
     as_float,
     as_int,
     clamp_score,
     merge_days,
+    workout_days,
 )
 
 PROVIDER = "whoop"
@@ -269,11 +271,14 @@ def _cycle_days(records: list[dict[str, Any]]) -> list[DailyMetrics]:
     return out
 
 
-def _workout_days(records: list[dict[str, Any]]) -> list[DailyMetrics]:
-    """Day totals plus the longest session's sport, for the training prefill."""
-    minutes_by_day: dict[date, float] = {}
-    longest: dict[date, tuple[float, str]] = {}
+def _workout_sessions(records: list[dict[str, Any]]) -> list[WorkoutSession]:
+    """One entry per session Whoop recorded, kept apart.
 
+    These used to be added together into a single number per day, so a team
+    training followed by a gym slot reached the player as one long session
+    under whichever sport lasted longer.
+    """
+    sessions: list[WorkoutSession] = []
     for record in records:
         day = _local_day(record.get("start"), record.get("timezone_offset"))
         started = _parse_instant(record.get("start"))
@@ -283,21 +288,30 @@ def _workout_days(records: list[dict[str, Any]]) -> list[DailyMetrics]:
         minutes = (ended - started).total_seconds() / 60.0
         if minutes <= 0:
             continue
-        minutes_by_day[day] = minutes_by_day.get(day, 0.0) + minutes
 
         sport = record.get("sport_name") or record.get("sport")
-        if isinstance(sport, str) and sport.strip():
-            if day not in longest or minutes > longest[day][0]:
-                longest[day] = (minutes, sport.strip()[:64])
-
-    return [
-        DailyMetrics(
-            day=day,
-            workout_minutes=round(minutes, 1),
-            workout_sport=longest.get(day, (0.0, None))[1],
+        sport = sport.strip()[:64] if isinstance(sport, str) and sport.strip() else None
+        external_id = record.get("id")
+        sessions.append(
+            WorkoutSession(
+                day=day,
+                external_id=str(external_id) if external_id is not None else None,
+                started_at=started,
+                ended_at=ended,
+                minutes=round(minutes, 1),
+                sport=sport,
+                strain=as_float((record.get("score") or {}).get("strain")),
+            )
         )
-        for day, minutes in minutes_by_day.items()
-    ]
+    return sessions
+
+
+def fetch_workouts(*, access_token: str, start: date, end: date) -> list[WorkoutSession]:
+    return _workout_sessions(
+        _get_records(
+            path="/developer/v2/activity/workout", access_token=access_token, start=start, end=end
+        )
+    )
 
 
 def fetch_daily(*, access_token: str, start: date, end: date) -> list[DailyMetrics]:
@@ -318,6 +332,8 @@ def fetch_daily(*, access_token: str, start: date, end: date) -> list[DailyMetri
             _recovery_days(recovery),
             _sleep_days(sleep),
             _cycle_days(cycles),
-            _workout_days(workouts),
+            # Derived from the same sessions the app stores one by one, so the
+            # day total and the session list cannot drift apart.
+            workout_days(_workout_sessions(workouts)),
         ]
     )

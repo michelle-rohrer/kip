@@ -16,6 +16,7 @@ from app.models.entities import (
     WearableConnection,
     WearableDaily,
     WearableProvider,
+    WearableWorkout,
     WellnessEntry,
 )
 
@@ -34,6 +35,7 @@ __all__ = [
     "UserRole",
     "WearableConnection",
     "WearableDaily",
+    "WearableWorkout",
     "WearableProvider",
     "WellnessEntry",
 ]

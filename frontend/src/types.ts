@@ -189,6 +189,7 @@ export type WellnessSuggestion = {
   strain: number | null;
 };
 
+/** One session a device recorded. A day can hold several. */
 export type TrainingSuggestion = {
   duration_min: number | null;
   /** Only present when the device measured strain. */
@@ -196,6 +197,8 @@ export type TrainingSuggestion = {
   /** Only present when the sport is one the app recognises. */
   session_type: string | null;
   sport: string | null;
+  /** Tells two sessions on the same day apart; absent for older synced days. */
+  started_at?: string | null;
 };
 
 export type CycleSuggestion = {
@@ -210,7 +213,8 @@ export type DeviceSuggestions = {
   date: string;
   sources: WearableProvider[];
   wellness: WellnessSuggestion | null;
-  training: TrainingSuggestion | null;
+  /** A list: the day total used to hide every session after the first. */
+  training: TrainingSuggestion[];
   cycle: CycleSuggestion | null;
 };
 

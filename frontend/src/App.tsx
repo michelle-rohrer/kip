@@ -729,6 +729,18 @@ function App() {
     }
   }
 
+  async function handleDeleteTraining(entryId: number) {
+    try {
+      await apiRequest<void>(`/api/training/${entryId}`, { method: "DELETE" });
+      pushToast(t.trainingDeleted, "info");
+      // Reload rather than splice: the risk score is computed from the last
+      // 28 days, so removing a session changes the gauge as well as the list.
+      await loadPlayerData();
+    } catch (error) {
+      pushToast(describeError(error, t.deleteTrainingFailed), "error");
+    }
+  }
+
   async function handleInjurySubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setIsLoading(true);
@@ -1119,6 +1131,7 @@ function App() {
             entries={training}
             suggestion={suggestion}
             onApplySuggestion={handleApplyTrainingSuggestion}
+            onDelete={(entryId) => void handleDeleteTraining(entryId)}
           />
         )}
 

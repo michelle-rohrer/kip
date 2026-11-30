@@ -43,8 +43,10 @@ import {
   IconPulseAlert,
   IconShield,
   IconSparkle,
+  IconTrash,
   IconTrend,
   IconWatch,
+  IconX,
 } from "./icons";
 import {
   Button,
@@ -133,13 +135,21 @@ function HistoryRow({
   title,
   subtitle,
   meta,
+  onDelete,
+  deleteLabel,
 }: {
   icon: ReactNode;
   tone?: Tone;
   title: ReactNode;
   subtitle?: ReactNode;
   meta?: ReactNode;
+  onDelete?: () => void;
+  deleteLabel?: string;
 }) {
+  // Two taps, not one. These rows sit under the thumb on a phone, and the
+  // entry being removed is a day of her own history.
+  const [confirming, setConfirming] = useState(false);
+
   return (
     <li className="flex items-center gap-3 rounded-xl border border-line bg-raised px-3.5 py-3">
       <span className={cx("grid h-9 w-9 shrink-0 place-items-center rounded-xl", TONE_CHIP[tone])}>
@@ -150,6 +160,39 @@ function HistoryRow({
         {subtitle && <p className="text-xs leading-snug text-muted">{subtitle}</p>}
       </div>
       {meta && <span className="shrink-0 text-xs font-semibold text-subtle">{meta}</span>}
+      {onDelete &&
+        (confirming ? (
+          <span className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setConfirming(false);
+                onDelete();
+              }}
+              className="rounded-lg bg-danger-soft px-2.5 py-1.5 text-xs font-bold text-danger"
+            >
+              {deleteLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirming(false)}
+              aria-label="cancel"
+              className="grid h-7 w-7 place-items-center rounded-lg text-muted"
+            >
+              <IconX size={16} />
+            </button>
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirming(true)}
+            aria-label={deleteLabel}
+            title={deleteLabel}
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-subtle hover:bg-danger-soft hover:text-danger"
+          >
+            <IconTrash size={16} />
+          </button>
+        ))}
     </li>
   );
 }
@@ -248,6 +291,141 @@ export function WearableSummary({
             icon={tile.icon}
           />
         ))}
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * Why the gauge says what it says.
+ *
+ * The players asked what the score means and why they were yellow. While the
+ * score is arithmetic the server can hand over its terms, so this shows the
+ * thresholds and the inputs that actually moved it, largest first. Terms that
+ * contributed nothing are left out - a list of zeroes explains nothing.
+ */
+function ScoreExplanation({ t, prediction }: { t: T; prediction: Prediction }) {
+  const labels: Record<string, string> = {
+    baseline: t.driverBaseline,
+    acwr: t.driverAcwr,
+    muscle_soreness: t.driverSoreness,
+    stress_vs_energy: t.driverStressEnergy,
+  };
+
+  const drivers = (prediction.drivers ?? [])
+    .filter((driver) => driver.factor !== "baseline" && Math.abs(driver.points) >= 0.005)
+    .sort((a, b) => b.points - a.points);
+
+  const green = Math.round((prediction.green_below ?? 0.35) * 100);
+  const red = Math.round((prediction.red_from ?? 0.65) * 100);
+
+  return (
+    <div className="mt-4 rounded-xl border border-line bg-raised px-4 py-3">
+      <p className="text-xs font-semibold leading-snug text-muted">
+        {t.scoreScaleHint.replace("{green}", String(green)).replace("{red}", String(red))}
+      </p>
+
+      {drivers.length > 0 ? (
+        <>
+          <p className="mt-3 text-xs font-bold uppercase tracking-wide text-subtle">
+            {t.whyThisScore}
+          </p>
+          <ul className="mt-1.5 space-y-1">
+            {drivers.map((driver) => (
+              <li key={driver.factor} className="flex items-baseline justify-between gap-3">
+                <span className="min-w-0 text-sm leading-snug text-ink">
+                  {labels[driver.factor] ?? driver.factor}
+                  {driver.value !== null && driver.value !== undefined && (
+                    <span className="text-muted"> ({driver.value})</span>
+                  )}
+                </span>
+                <span
+                  className={cx(
+                    "shrink-0 font-display text-sm font-bold tabular-nums",
+                    driver.points > 0 ? "text-danger" : "text-ok",
+                  )}
+                >
+                  {driver.points > 0 ? "+" : ""}
+                  {Math.round(driver.points * 100)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="mt-2 text-sm leading-snug text-muted">{t.scoreNoDrivers}</p>
+      )}
+
+      {prediction.model_version !== "heuristic-v1" && (
+        <p className="mt-3 text-xs leading-snug text-subtle">{t.scoreModelNote}</p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The most recent pain entry, where it is and how bad.
+ *
+ * The dashboard only ever showed whether something had been logged today, so
+ * a player had to open the pain tab to remember what she had written. Older
+ * than two weeks it stops being today's picture and is left out.
+ */
+function PainSummary({
+  t,
+  locale,
+  injuries,
+  onNavigate,
+}: {
+  t: T;
+  locale: string;
+  injuries: InjuryEntry[];
+  onNavigate: (tab: "injury") => void;
+}) {
+  const RECENT_DAYS = 14;
+  const latest = [...injuries].sort((a, b) => b.date.localeCompare(a.date))[0];
+  if (!latest) return null;
+
+  const ageDays = Math.round(
+    (new Date(`${todayIso()}T00:00:00`).getTime() - new Date(`${latest.date}T00:00:00`).getTime()) /
+      86_400_000,
+  );
+  if (ageDays > RECENT_DAYS) return null;
+
+  return (
+    <Card className="animate-fadeUp">
+      <CardHeader
+        title={t.currentPain}
+        icon={<IconPulseAlert size={20} />}
+        tone="warn"
+        action={
+          <button
+            type="button"
+            onClick={() => onNavigate("injury")}
+            className="shrink-0 text-xs font-bold text-brand"
+          >
+            {t.openPain}
+          </button>
+        }
+      />
+      <div className="flex items-center gap-3">
+        <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-warn-soft font-display text-lg font-extrabold text-warn tabular-nums">
+          {latest.pain_intensity ?? "–"}
+        </span>
+        <div className="min-w-0">
+          <p className="text-[15px] font-bold leading-snug text-ink">{latest.body_location}</p>
+          <p className="text-xs leading-snug text-muted">
+            {[
+              formatShortDate(latest.date, locale),
+              latest.pain_intensity === null
+                ? null
+                : `${t.painIntensity} ${latest.pain_intensity}/10`,
+              latest.is_chronic ? t.isChronic : null,
+              latest.medical_attention ? t.medicalAttention : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        </div>
       </div>
     </Card>
   );
@@ -378,12 +556,15 @@ export function PlayerDashboard({
         <Card className="animate-fadeUp lg:col-span-2">
           <CardHeader title={t.currentRiskScore} icon={<IconTrend size={20} />} tone="brand" />
           {prediction ? (
-            <RiskGauge
-              score={prediction.risk_score}
-              level={prediction.risk_level}
-              label={riskCopy(prediction.risk_level, t).label}
-              caption={riskCopy(prediction.risk_level, t).hint}
-            />
+            <>
+              <RiskGauge
+                score={prediction.risk_score}
+                level={prediction.risk_level}
+                label={riskCopy(prediction.risk_level, t).label}
+                caption={riskCopy(prediction.risk_level, t).hint}
+              />
+              <ScoreExplanation t={t} prediction={prediction} />
+            </>
           ) : (
             <EmptyState
               icon={<IconTrend size={22} />}
@@ -436,6 +617,8 @@ export function PlayerDashboard({
           </div>
         </Card>
       </section>
+
+      <PainSummary t={t} locale={locale} injuries={injuries} onNavigate={onNavigate} />
 
       {wearable && (
         <WearableSummary
@@ -910,6 +1093,7 @@ export function TrainingView({
   entries,
   suggestion,
   onApplySuggestion,
+  onDelete,
 }: {
   t: T;
   locale: string;
@@ -920,6 +1104,7 @@ export function TrainingView({
   entries: TrainingEntry[];
   suggestion: DeviceSuggestions | null;
   onApplySuggestion: () => void;
+  onDelete?: (entryId: number) => void;
 }) {
   const durations = [45, 60, 75, 90, 120];
   const tr = suggestion?.training ?? null;
@@ -1053,6 +1238,8 @@ export function TrainingView({
                   .filter((part) => part && part !== "-")
                   .join(" · ")}
                 meta={formatShortDate(entry.date, locale)}
+                deleteLabel={t.delete}
+                onDelete={onDelete ? () => onDelete(entry.id) : undefined}
               />
             ))}
           </ul>

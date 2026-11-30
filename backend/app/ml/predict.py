@@ -22,12 +22,59 @@ class PredictionResult:
     features_used: dict
 
 
+# Where green turns yellow and yellow turns red. Named rather than inlined so
+# the app can show the player the same numbers it scores her against.
+GREEN_BELOW = 0.35
+RED_FROM = 0.65
+
+
 def map_risk_level(score: float) -> RiskLevel:
-    if score < 0.35:
+    if score < GREEN_BELOW:
         return RiskLevel.GREEN
-    if score < 0.65:
+    if score < RED_FROM:
         return RiskLevel.YELLOW
     return RiskLevel.RED
+
+
+# What each heuristic term is called when the app explains a score. The keys
+# are stable identifiers; the app translates them.
+BASELINE = 0.22
+
+
+def explain_heuristic(features: dict) -> list[dict]:
+    """Break a heuristic score into the parts that produced it.
+
+    "Why am I yellow?" has an exact answer while the score is arithmetic, so
+    the app should give it rather than show a number and leave her guessing.
+    Each entry carries the input she recognises and the points it added, so
+    the contributions add up to the score she sees.
+
+    This is honest only for ``heuristic-v1``. A trained forest has no such
+    decomposition, and inventing one would be worse than saying nothing.
+    """
+    acwr = float(features.get("acwr", 1.0))
+    soreness = float(features.get("muscle_soreness", 5.0))
+    stress = float(features.get("stress_level", 5.0))
+    energy = float(features.get("mental_energy", 6.0))
+
+    return [
+        {"factor": "baseline", "value": None, "points": round(BASELINE, 3)},
+        {
+            "factor": "acwr",
+            "value": round(acwr, 2),
+            "points": round(max(acwr - 1.0, 0) * 0.38, 3),
+        },
+        {
+            "factor": "muscle_soreness",
+            "value": round(soreness, 1),
+            "points": round((soreness - 5.0) * 0.04, 3),
+        },
+        {
+            "factor": "stress_vs_energy",
+            "value": round(stress - energy, 1),
+            "points": round((stress - energy) * 0.03, 3),
+        },
+    ]
 
 
 def _load_model_bundle() -> ModelBundle | None:
@@ -42,7 +89,10 @@ def _heuristic_score(features: dict) -> float:
     stress = float(features.get("stress_level", 5.0))
     energy = float(features.get("mental_energy", 6.0))
     score = (
-        0.22 + (max(acwr - 1.0, 0) * 0.38) + ((soreness - 5.0) * 0.04) + ((stress - energy) * 0.03)
+        BASELINE
+        + (max(acwr - 1.0, 0) * 0.38)
+        + ((soreness - 5.0) * 0.04)
+        + ((stress - energy) * 0.03)
     )
     return float(np.clip(score, 0.02, 0.98))
 

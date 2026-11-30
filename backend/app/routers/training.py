@@ -1,6 +1,6 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -38,6 +38,35 @@ def list_own_training(
     if date_to is not None:
         q = q.filter(TrainingEntry.date <= date_to)
     return q.order_by(TrainingEntry.date.desc(), TrainingEntry.id.desc()).all()
+
+
+@router.delete("/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_own_training_entry(
+    entry_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.PLAYER)),
+) -> None:
+    """Remove one of your own training entries.
+
+    A session typed in twice, or logged on the wrong day, otherwise stays in
+    the load calculation for the rest of the season: ACWR reads the last 28
+    days, so a phantom session keeps pushing the risk score up long after
+    anybody remembers entering it.
+
+    Somebody else's entry answers 404 rather than 403. A player has no
+    business learning which entry ids exist outside her own account.
+    """
+    entry = (
+        db.query(TrainingEntry)
+        .filter(TrainingEntry.id == entry_id, TrainingEntry.player_id == current_user.id)
+        .one_or_none()
+    )
+    if entry is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Training entry not found"
+        )
+    db.delete(entry)
+    db.commit()
 
 
 @router.get("/{player_id}", response_model=list[TrainingEntryResponse])

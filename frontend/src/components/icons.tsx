@@ -218,6 +218,16 @@ export const IconSettings = (p: IconProps) => (
   </Base>
 );
 
+export const IconTrash = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M4 7h16" />
+    <path d="M9.5 7V5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V7" />
+    <path d="M6.5 7l.8 11.2a1.8 1.8 0 0 0 1.8 1.8h5.8a1.8 1.8 0 0 0 1.8-1.8L18.5 7" />
+    <path d="M10.5 11v5.5" />
+    <path d="M13.5 11v5.5" />
+  </Base>
+);
+
 export const IconKey = (p: IconProps) => (
   <Base {...p}>
     <circle cx="8" cy="15" r="4" />

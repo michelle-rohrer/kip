@@ -445,3 +445,130 @@ def test_predictions_team_for_coach(api_client: TestClient, team_and_users: dict
     res = api_client.get("/api/predictions/team", headers=coach_headers)
     assert res.status_code == 200
     assert len(res.json()) >= 1
+
+
+def test_wellness_accepts_zero_on_every_scale(
+    api_client: TestClient, team_and_users: dict
+) -> None:
+    """The sliders have always gone down to 0; the schema stopped at 1.
+
+    A player with no soreness at all could set the slider where she meant it
+    and then not save her day - reported from the team as "Werte 0".
+    """
+    p = team_and_users
+    headers = {"Authorization": f"Bearer {p['player_token']}"}
+    res = api_client.post(
+        "/api/wellness/",
+        headers=headers,
+        json={
+            "date": "2026-03-04",
+            "sleep_hours": 8,
+            "sleep_quality": 0,
+            "muscle_soreness": 0,
+            "mental_energy": 0,
+            "stress_level": 0,
+            "motivation": 0,
+            "rpe_previous_day": 0,
+        },
+    )
+    assert res.status_code == 201, res.text
+    saved = res.json()
+    for field in (
+        "sleep_quality",
+        "muscle_soreness",
+        "mental_energy",
+        "stress_level",
+        "motivation",
+        "rpe_previous_day",
+    ):
+        assert saved[field] == 0, field
+
+
+def test_wellness_still_rejects_negative_and_over_ten(
+    api_client: TestClient, team_and_users: dict
+) -> None:
+    """Opening the floor to 0 must not open it to anything."""
+    p = team_and_users
+    headers = {"Authorization": f"Bearer {p['player_token']}"}
+    for value in (-1, 11):
+        res = api_client.post(
+            "/api/wellness/",
+            headers=headers,
+            json={"date": "2026-03-05", "muscle_soreness": value},
+        )
+        assert res.status_code == 422, f"{value} should not be accepted"
+
+
+def test_player_can_delete_her_own_training_entry(
+    api_client: TestClient, team_and_users: dict
+) -> None:
+    p = team_and_users
+    headers = {"Authorization": f"Bearer {p['player_token']}"}
+    created = api_client.post(
+        "/api/training/",
+        headers=headers,
+        json={"date": "2026-03-06", "duration_min": 90, "intensity": 7, "session_rpe": 7},
+    )
+    assert created.status_code == 201, created.text
+    entry_id = created.json()["id"]
+
+    deleted = api_client.delete(f"/api/training/{entry_id}", headers=headers)
+    assert deleted.status_code == 204, deleted.text
+
+    remaining = api_client.get("/api/training/", headers=headers).json()
+    assert all(entry["id"] != entry_id for entry in remaining)
+
+
+def test_deleting_someone_elses_training_entry_answers_404(
+    api_client: TestClient, team_and_users: dict, db_session: Session
+) -> None:
+    """404, not 403: a player has no business learning which ids exist."""
+    p = team_and_users
+    owner_headers = {"Authorization": f"Bearer {p['player_token']}"}
+    created = api_client.post(
+        "/api/training/",
+        headers=owner_headers,
+        json={"date": "2026-03-07", "duration_min": 60, "intensity": 5, "session_rpe": 5},
+    )
+    entry_id = created.json()["id"]
+
+    _register(api_client, "player_other", "other@example.com", "player", "Other", p["team_id"])
+    other_headers = {"Authorization": f"Bearer {_login(api_client, 'player_other')}"}
+
+    refused = api_client.delete(f"/api/training/{entry_id}", headers=other_headers)
+    assert refused.status_code == 404
+
+    # And it is still there for the player it belongs to.
+    still_there = api_client.get("/api/training/", headers=owner_headers).json()
+    assert any(entry["id"] == entry_id for entry in still_there)
+
+
+def test_deleting_training_needs_a_player_session(api_client: TestClient) -> None:
+    assert api_client.delete("/api/training/1").status_code == 401
+
+
+def test_prediction_explains_a_heuristic_score(
+    api_client: TestClient, team_and_users: dict
+) -> None:
+    """The breakdown has to add up to the number shown, or it explains nothing."""
+    p = team_and_users
+    headers = {"Authorization": f"Bearer {p['player_token']}"}
+    res = api_client.get(f"/api/predictions/{p['player_id']}", headers=headers)
+    assert res.status_code == 200, res.text
+    body = res.json()
+
+    assert body["green_below"] == 0.35
+    assert body["red_from"] == 0.65
+    if body["model_version"] == "heuristic-v1":
+        assert body["drivers"], "a heuristic score must come with its parts"
+        total = sum(driver["points"] for driver in body["drivers"])
+        assert total == pytest.approx(body["risk_score"], abs=0.01)
+        assert {d["factor"] for d in body["drivers"]} == {
+            "baseline",
+            "acwr",
+            "muscle_soreness",
+            "stress_vs_energy",
+        }
+    else:
+        # A trained forest has no honest decomposition - better empty than invented.
+        assert body["drivers"] == []

@@ -119,6 +119,16 @@ export type Prediction = {
   latest_pain_intensity?: number | null;
   latest_medical_attention?: boolean | null;
   latest_time_loss_days?: number | null;
+  /** Empty when the score came from a trained model, which has no honest breakdown. */
+  drivers?: RiskDriver[];
+  green_below?: number | null;
+  red_from?: number | null;
+};
+
+export type RiskDriver = {
+  factor: string;
+  value?: number | null;
+  points: number;
 };
 
 export type ModelTrainingStatus = {
